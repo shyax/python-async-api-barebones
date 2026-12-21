@@ -29,7 +29,7 @@ components:
                   ┌─────────────────────────┐
                   │   InFlightRegistry      │  process-local dedup
                   │   key: idempotency_key  │  (sha256 of method+url+
-                  │   value: shared Future  │   params+body)
+                  │   value: shared Future  │   params+headers+body)
                   └─────────┬───────────────┘
                   duplicate │     │ owner
                             ▼     ▼
@@ -77,7 +77,7 @@ resolve future   re-enqueue after delay    fail future with DeadLetterError
 ### 1. Submission (caller coroutine)
 
 `request()` builds an immutable `Request`, computes its `idempotency_key`
-(SHA-256 over canonicalized method, URL, params, body), and consults the
+(SHA-256 over canonicalized method, URL, params, headers, body), and consults the
 `InFlightRegistry`:
 
 - If a future already exists for this key, the caller becomes a *waiter*
@@ -186,7 +186,8 @@ contract that makes the client safe to embed in a long-running daemon.
   extension; the storage layer is shaped to make that swap a localized
   change.
 - **Authentication.** Header injection is a caller responsibility — pass
-  any `Authorization`/`X-Api-Key` headers via `headers=`.
+  any `Authorization`/`X-Api-Key` headers via `headers=`. They are not
+  persisted; `ClientConfig.header_provider` supplies them on replay.
 - **Streaming responses.** The client reads the full body before
   resolving the future. APIs that return long-lived streams should use
   `aiohttp` directly.

@@ -1,4 +1,4 @@
-"""Production-grade async HTTP client with resilience primitives.
+"""Async HTTP client with resilience primitives.
 
 Public surface is re-exported lazily as components are added. Only imports
 that exist at this commit are exposed; later commits will append to
@@ -16,7 +16,9 @@ from async_hardened_client.config import (
 from async_hardened_client.errors import (
     AsyncHardenedError,
     CircuitOpenError,
+    ClientStoppedError,
     DeadLetterError,
+    MissingCredentialsError,
     NonRetryableError,
     RetryableError,
 )
@@ -37,6 +39,8 @@ __all__ = [
     "Response",
     "AsyncHardenedError",
     "CircuitOpenError",
+    "ClientStoppedError",
+    "MissingCredentialsError",
     "DeadLetterError",
     "NonRetryableError",
     "RetryableError",

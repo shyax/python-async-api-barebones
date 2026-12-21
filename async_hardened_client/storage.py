@@ -28,7 +28,7 @@ from typing import Any
 
 import aiosqlite
 
-from async_hardened_client.models import Request
+from async_hardened_client.models import SENSITIVE_HEADERS, Request
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS inflight_requests (
@@ -97,8 +97,11 @@ class Storage:
     """Async SQLite wrapper. Thread-safety is provided by the event loop;
     inter-coroutine write serialization is handled by `_write_lock`."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(
+        self, db_path: str | Path, *, sensitive_headers: frozenset[str] = SENSITIVE_HEADERS
+    ):
         self._db_path = str(db_path)
+        self._sensitive_headers = frozenset(h.lower() for h in sensitive_headers)
         self._conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
 
@@ -148,7 +151,7 @@ class Storage:
         Concurrent duplicate requests collapse to the same row — the dedup
         layer ensures only one of them actually enters the worker pool.
         """
-        payload = json.dumps(request.to_storage())
+        payload = json.dumps(request.to_storage(self._sensitive_headers))
         now = _now()
         async with self._write_lock:
             await self.conn.execute(
@@ -233,7 +236,7 @@ class Storage:
             InflightRow(
                 idempotency_key=row[0],
                 request_id=row[1],
-                request=Request.from_storage(json.loads(row[2])),
+                request=Request.from_storage(json.loads(row[2]), key=row[0]),
                 status=row[3],
                 retry_count=int(row[4]),
                 last_error=row[5],
@@ -250,7 +253,7 @@ class Storage:
     async def push_dead_letter(
         self, request: Request, *, error: str, retry_count: int
     ) -> int:
-        payload = json.dumps(request.to_storage())
+        payload = json.dumps(request.to_storage(self._sensitive_headers))
         now = _now()
         async with self._write_lock:
             cursor = await self.conn.execute(
@@ -289,7 +292,7 @@ class Storage:
                 id=int(row[0]),
                 idempotency_key=row[1],
                 request_id=row[2],
-                request=Request.from_storage(json.loads(row[3])),
+                request=Request.from_storage(json.loads(row[3]), key=row[1]),
                 error=row[4],
                 retry_count=int(row[5]),
                 first_seen=float(row[6]),

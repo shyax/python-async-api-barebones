@@ -1,6 +1,6 @@
 # async-hardened-client
 
-Production-grade async HTTP client built on `aiohttp` with a consistent
+Async HTTP client built on `aiohttp` with a consistent
 resilience layer: per-host rate limiting, circuit breaking, request
 deduplication, classified retries, a SQLite-backed dead-letter queue, and
 crash recovery across process restarts.
@@ -31,7 +31,7 @@ procedures (DLQ replay, recovery, reading metrics).
 ```mermaid
 flowchart TD
     Caller([caller]) -->|request| Client[AsyncHardenedClient.request]
-    Client --> Dedup{InFlightRegistry<br/>idempotency_key<br/>sha256 method+url+params+body}
+    Client --> Dedup{InFlightRegistry<br/>idempotency_key<br/>sha256 method+url+params+headers+body}
 
     Dedup -->|duplicate| WaitFuture[await shared Future]
     Dedup -->|owner| Storage[(Storage<br/>SQLite WAL<br/>inflight upsert)]
@@ -91,6 +91,7 @@ tests/
   test_*.py               unit tests for each component
   test_integration_*.py   end-to-end tests against the mock server
   test_recovery.py        crash-recovery scenarios
+  test_credentials_and_shutdown.py  credential isolation, storage and stop()
   test_load.py            100/200 concurrent + failure-storm load tests
 ```
 
@@ -141,6 +142,25 @@ That single block gives you, by default:
 Tune any of those via `ClientConfig` — every knob is documented in
 [`config.py`](./async_hardened_client/config.py).
 
+## Credentials and recovery
+
+Credential headers (`Authorization`, `Cookie`, `X-Api-Key` and similar; see
+`ClientConfig.sensitive_headers`) are never written to SQLite. To replay
+requests that used them, tell the client how to supply them again:
+
+```python
+ClientConfig(header_provider=lambda request: {"Authorization": f"Bearer {get_token()}"})
+```
+
+Without a `header_provider`, those requests go to the dead-letter queue on
+restart rather than being sent unauthenticated. The `ahc` CLI has no provider,
+so replay those rows from code with `dead_letter.replay_all(client)`.
+
+Query parameters and bodies *are* stored as-is, so don't put secrets there.
+
+Recovery is at-least-once: if the process dies after the upstream handled a
+request but before the response was recorded, the request is sent again.
+
 ## Operating the dead-letter queue
 
 ```bash
@@ -161,7 +181,7 @@ shell jq filters work cleanly.
 pytest -q
 ```
 
-71 tests, ~18s total. Coverage:
+77 tests, ~20s total. Coverage:
 
 - 7 — SQLite storage round-trips
 - 7 — token-bucket rate limiter (incl. 60-coroutine concurrency)
@@ -174,6 +194,7 @@ pytest -q
 - 3 — crash recovery (orphan replay, retry-count preservation, idempotent
   no-op restart)
 - 4 — DLQ helpers + CLI subprocess
+- 6 — credential isolation and storage, shutdown
 - 3 — load (100, 200 concurrent, 50%-fail/30%-throttle storm)
 
 ## Running the failure-simulation server standalone

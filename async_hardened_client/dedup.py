@@ -1,7 +1,7 @@
 """In-flight deduplication registry.
 
 When two coroutines submit the same request concurrently — same method,
-URL, params, body — they end up with the same idempotency key. The
+URL, params, headers, body — they end up with the same idempotency key. The
 registry collapses them: the second caller does not enqueue, it simply
 attaches a listener to the future that the first caller's request will
 resolve. This both saves a real HTTP call and guarantees the two callers
@@ -60,6 +60,10 @@ class InFlightRegistry(Generic[T]):
             future = self._inflight.pop(key, None)
         if future is not None and not future.done():
             future.set_exception(exc)
+
+    async def fail_all(self, exc: BaseException) -> None:
+        for key in list(self._inflight):
+            await self.fail(key, exc)
 
     async def discard(self, key: str) -> None:
         """Drop a key without resolving — used when a request enters the

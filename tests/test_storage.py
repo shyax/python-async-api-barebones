@@ -91,7 +91,7 @@ async def test_inflight_recovery_payload_roundtrip(storage):
     req = Request(
         method="POST",
         url="https://api.example.com/v1/widgets",
-        headers={"X-Api-Key": "redacted"},
+        headers={"Accept": "application/json"},
         params={"q": "spline"},
         body={"name": "alpha", "qty": 3},
         priority=5,
