@@ -123,13 +123,18 @@ ahc metrics --db ahc_state.db
 # look at "inflight_persisted" — should be ~0 in steady state
 ```
 
+If you see `client.recovery_missing_credentials`, the row needed a credential
+header that is never stored. It was moved to the DLQ. Configure
+`ClientConfig.header_provider` and replay it from code.
+
 ## Shutdown
 
 `async with AsyncHardenedClient(...)` calls `stop()` on exit, which:
 
-1. Sets the stopping event so newly-rescheduled retries don't fire.
-2. Calls `drain()` — waits for the queue and every pending retry-sleep
-   task to settle.
+1. Rejects new `request()` calls with `ClientStoppedError`.
+2. Calls `drain()` — waits for the queue and every pending retry
+   to finish, so every accepted request succeeds or is dead-lettered.
+   With long backoffs this can take as long as the retry budget.
 3. Cancels workers and closes the aiohttp session.
 4. Closes the SQLite connection.
 

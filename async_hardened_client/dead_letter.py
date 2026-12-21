@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from async_hardened_client.errors import AsyncHardenedError
+from async_hardened_client.errors import AsyncHardenedError, MissingCredentialsError
 from async_hardened_client.observability import get_logger
 from async_hardened_client.storage import DeadLetterRow, Storage
 
@@ -45,15 +45,22 @@ async def replay_entry(
     fresh DLQ row with current timestamps and the new error reason.
     Either way, we never silently drop unrecovered work.
     """
+    try:
+        request = client.restore_credentials(row.request)
+    except MissingCredentialsError as exc:
+        # Nothing was sent, so leave the row for a client that has credentials
+        return ReplayResult(
+            row_id=row.id, request_id=row.request_id, succeeded=False, error=str(exc)
+        )
     await client._storage.remove_dead_letter(row.id)
     try:
         await client.request(
-            method=row.request.method,
-            url=row.request.url,
-            params=row.request.params,
-            headers=row.request.headers,
-            body=row.request.body,
-            priority=row.request.priority,
+            method=request.method,
+            url=request.url,
+            params=request.params,
+            headers=request.headers,
+            body=request.body,
+            priority=request.priority,
         )
     except AsyncHardenedError as exc:
         log.warning("dlq.replay_failed", row_id=row.id, error=str(exc))

@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import aiohttp
@@ -45,7 +46,9 @@ from async_hardened_client.config import ClientConfig
 from async_hardened_client.dedup import InFlightRegistry
 from async_hardened_client.errors import (
     CircuitOpenError,
+    ClientStoppedError,
     DeadLetterError,
+    MissingCredentialsError,
     NonRetryableError,
     RetryableError,
     is_retryable_exception,
@@ -109,7 +112,7 @@ class AsyncHardenedClient:
     def __init__(self, config: ClientConfig | None = None):
         self._cfg = config or ClientConfig()
         self._session: aiohttp.ClientSession | None = None
-        self._storage = Storage(self._cfg.db_path)
+        self._storage = Storage(self._cfg.db_path, sensitive_headers=self._cfg.sensitive_headers)
         self._queue = RequestQueue(max_size=self._cfg.queue.max_size)
         self._dedup: InFlightRegistry[Response] = InFlightRegistry()
         self._rate_limiter = HostRateLimiter(self._cfg.rate_limit)
@@ -160,6 +163,8 @@ class AsyncHardenedClient:
             except (asyncio.CancelledError, Exception):
                 pass
         self._workers.clear()
+        # Anything submitted while we were draining has no worker left to run it.
+        await self._dedup.fail_all(ClientStoppedError("client stopped"))
         await self._session.close()
         self._session = None
         await self._storage.close()
@@ -216,6 +221,8 @@ class AsyncHardenedClient:
         """
         if self._session is None:
             raise RuntimeError("client not started — use `async with` or call .start()")
+        if self._stopping.is_set():
+            raise ClientStoppedError("client is stopping")
         req = Request(
             method=method.upper(),
             url=url,
@@ -246,19 +253,43 @@ class AsyncHardenedClient:
         """Re-enqueue any rows left in inflight from a prior run."""
         rows = await self._storage.list_inflight()
         for row in rows:
+            try:
+                request = self.restore_credentials(row.request)
+            except MissingCredentialsError as exc:
+                await self._storage.push_dead_letter(
+                    row.request, error=str(exc), retry_count=row.retry_count
+                )
+                await self._storage.delete_inflight(row.idempotency_key)
+                self._metrics.dlq_pushes += 1
+                log.warning("client.recovery_missing_credentials", request_id=row.request_id)
+                continue
             # Recovered items get a fresh dedup future so concurrent
             # callers can attach if they replay the same logical request.
             future, owner = await self._dedup.get_or_create(row.idempotency_key)
             if owner:
                 self._metrics.requests_started += 1
                 await self._queue.enqueue(
-                    QueueItem(row.request, attempt=row.retry_count)
+                    QueueItem(request, attempt=row.retry_count)
                 )
             # If owner is False, another in-process caller already owns it,
             # which means this is the same loop's attempt to recover state
             # it just wrote. The owning path already enqueued; do nothing.
             _ = future
         return len(rows)
+
+    def restore_credentials(self, req: Request) -> Request:
+        """Re-attach the credential headers that were stripped before storage."""
+        if not req.redacted_headers:
+            return req
+        provided = self._cfg.header_provider(req) if self._cfg.header_provider else {}
+        missing = set(req.redacted_headers) - {
+            name for name in req.redacted_headers if name.lower() in {k.lower() for k in provided}
+        }
+        if missing:
+            raise MissingCredentialsError(
+                f"stored request needs {', '.join(sorted(missing))}; configure header_provider"
+            )
+        return replace(req, headers={**req.headers, **provided}, redacted_headers=())
 
     async def _worker(self, worker_id: int) -> None:
         log.debug("worker.start", worker_id=worker_id)
@@ -419,8 +450,6 @@ class AsyncHardenedClient:
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
-            return
-        if self._stopping.is_set():
             return
         await self._queue.enqueue(QueueItem(item.request, attempt=new_attempt))
 

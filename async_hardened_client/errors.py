@@ -17,6 +17,14 @@ class AsyncHardenedError(Exception):
     """Base class for client-raised errors."""
 
 
+class ClientStoppedError(AsyncHardenedError):
+    """Raised to callers whose request can't finish because the client stopped."""
+
+
+class MissingCredentialsError(AsyncHardenedError):
+    """A persisted request needs credential headers that were not stored."""
+
+
 class CircuitOpenError(AsyncHardenedError):
     """Raised when the breaker rejects a request without attempting it."""
 

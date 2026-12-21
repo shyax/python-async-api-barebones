@@ -10,6 +10,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+# Lowercase names of headers that must never be written to disk.
+SENSITIVE_HEADERS = frozenset(
+    {"authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token"}
+)
+
+
 def _stable_dump(value: Any) -> str:
     """JSON-encode a value with sorted keys so the same payload always hashes
     to the same string regardless of dict insertion order.
@@ -23,8 +29,13 @@ class Request:
 
     `idempotency_key` is the canonical hash used by the deduplication layer
     and as the persistent storage primary lookup key. Two requests with the
-    same method, URL, params, and body share an idempotency key and resolve
-    once.
+    same method, URL, params, headers, and body share an idempotency key and
+    resolve once. Headers are included so that callers with different
+    credentials never receive each other's response.
+
+    Credential headers are never written to disk. A request loaded from
+    storage lists the ones it lost in `redacted_headers`, and keeps its
+    original key in `stored_key` because the key can't be recomputed.
     """
 
     method: str
@@ -35,24 +46,31 @@ class Request:
     priority: int = 0
     request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: float = field(default_factory=time.time)
+    redacted_headers: tuple[str, ...] = ()
+    stored_key: str | None = None
 
     @property
     def idempotency_key(self) -> str:
+        if self.stored_key is not None:
+            return self.stored_key
         payload = {
             "method": self.method.upper(),
             "url": self.url,
             "params": self.params,
+            "headers": sorted((k.lower(), v) for k, v in self.headers.items()),
             "body": self.body,
         }
         digest = hashlib.sha256(_stable_dump(payload).encode("utf-8")).hexdigest()
         return digest
 
-    def to_storage(self) -> dict[str, Any]:
-        """Serialize to a JSON-friendly dict for persistence."""
+    def to_storage(self, sensitive_headers: frozenset[str] = SENSITIVE_HEADERS) -> dict[str, Any]:
+        """Serialize to a JSON-friendly dict, leaving out credential headers."""
+        redacted = {k for k in self.headers if k.lower() in sensitive_headers}
         return {
             "method": self.method,
             "url": self.url,
-            "headers": self.headers,
+            "headers": {k: v for k, v in self.headers.items() if k not in redacted},
+            "redacted_headers": sorted(redacted | set(self.redacted_headers)),
             "params": self.params,
             "body": self.body,
             "priority": self.priority,
@@ -61,7 +79,7 @@ class Request:
         }
 
     @classmethod
-    def from_storage(cls, data: dict[str, Any]) -> Request:
+    def from_storage(cls, data: dict[str, Any], *, key: str | None = None) -> Request:
         return cls(
             method=data["method"],
             url=data["url"],
@@ -71,6 +89,8 @@ class Request:
             priority=data.get("priority", 0),
             request_id=data.get("request_id", uuid.uuid4().hex),
             created_at=data.get("created_at", time.time()),
+            redacted_headers=tuple(data.get("redacted_headers", ())),
+            stored_key=key,
         )
 
 

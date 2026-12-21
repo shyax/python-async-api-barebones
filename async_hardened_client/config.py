@@ -6,8 +6,11 @@ queue size, and storage location are set once at construction and never mutated.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from async_hardened_client.models import SENSITIVE_HEADERS, Request
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,11 @@ class ClientConfig:
 
     `db_path` is the SQLite file backing inflight, retry, and dead-letter
     state. Use `:memory:` for ephemeral test runs.
+
+    `sensitive_headers` (lowercase names) are stripped before a request is
+    persisted. `header_provider` supplies them again when a persisted request
+    is replayed; without it, such a request goes to the dead-letter queue
+    instead of being sent unauthenticated.
     """
 
     db_path: str | Path = "ahc_state.db"
@@ -70,3 +78,5 @@ class ClientConfig:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     queue: QueueConfig = field(default_factory=QueueConfig)
     user_agent: str = "async-hardened-client/0.1"
+    sensitive_headers: frozenset[str] = SENSITIVE_HEADERS
+    header_provider: Callable[[Request], dict[str, str]] | None = None

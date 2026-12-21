@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "async-hardened-client"
 version = "0.1.0"
-description = "Production-grade async HTTP client with rate limiting, circuit breaking, deduplication, retries, dead-letter queue and crash recovery."
+description = "Async HTTP client with rate limiting, circuit breaking, deduplication, retries, dead-letter queue and crash recovery."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
